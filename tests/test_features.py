@@ -235,7 +235,8 @@ def test_feature_table_is_deterministic_and_has_no_target(spark: SparkSession) -
     rows = table.collect()
 
     assert "churned_within_30d" not in table.columns
-    assert {r["created_timestamp"].replace(tzinfo=timezone.utc) for r in rows} == {created_at}
+    # Spark returns naive datetimes in the Python process's local time zone.
+    assert {r["created_timestamp"].astimezone(timezone.utc) for r in rows} == {created_at}
 
 
 # --- Feast definitions ----------------------------------------------------------------

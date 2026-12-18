@@ -167,14 +167,86 @@ employees and between departments, and that the Spark and Feast feature lists ma
 
 ## 3. Experiment Comparison & Champion Promotion Policy (Milestone 2)
 
-<!-- TODO: Summarize your model comparison from `notebooks/sandbox.ipynb` and your automated promotion rule in `src/02_train_model.py`. -->
+> Parts of the Milestone 2 code were written with an AI assistant (Claude) and reviewed by the team.
+
+Code: `src/common/training.py` (pipelines, evaluation, MLflow logging), `src/common/churn_model.py`
+(pyfunc wrapper), `src/common/model_eval.py` (profit, split, promotion gate),
+`src/02_train_model.py` (pipeline), `notebooks/sandbox.ipynb` (the same comparison, interactive).
+
+### 3.1 Training data and split
+
+1. The labelled spine `(emp_id, event_timestamp, churned_within_30d)` from T0 is joined with Feast
+   features (`get_historical_features`, 25k-row chunks, see 2.5).
+2. Only rows with `history_days_30d == 30` are kept, so every 30-day feature covers a full window.
+   This drops the first 29 days of the panel.
+3. Strict temporal split with cutoff `2026-05-15` and a **30-day embargo**:
+   validation = rows on/after the cutoff, training = rows before `cutoff − 30 days`.
+   A label on day *t* depends on departures up to *t + 30*, so training rows closer to the cutoff
+   would see the validation period. In production those labels would not exist yet either.
+
+Because of steps 2 and 3, the training set is smaller than in `docs/SANITY_CHECKS.md`
+(158,434 rows for a plain `< 2026-05-15` split). The validation set is unchanged.
+
+| Set | Rows | Positive rows | Churned employees | Date range |
+| :--- | ---: | ---: | ---: | :--- |
+| Train | <!-- TODO from `make train` log --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> |
+| Validation | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | `2026-05-15` – `2026-06-30` |
+
+### 3.2 Candidates
+
+Both are scikit-learn `Pipeline`s with the same inputs: 9 engineered features, 10 profile and
+survey features, and one-hot `department`, `seniority_level`, `work_mode`. Missing numeric values
+are imputed with the training median, so T2 (15% NULL `enps_score`) does not crash inference.
+
+| Candidate | Preprocessing | Model |
+| :--- | :--- | :--- |
+| Logistic Regression (baseline) | median impute, standard scale, one-hot | `C=0.1`, `class_weight="balanced"` |
+| LightGBM (challenger) | median impute, one-hot | 300 trees, `learning_rate=0.03`, `num_leaves=15`, `min_child_samples=200`, row/column subsampling 0.8, `class_weight="balanced"` |
+
+`min_child_samples=200` is deliberately large: an employee's daily rows are nearly identical, and
+small leaves would memorise individual leavers.
+
+### 3.3 Metrics and threshold
+
+Each candidate is one MLflow run in experiment `corptech-employee-churn` with: split and model
+parameters, `roc_auc`, `pr_auc`, `f1`, `precision`, `recall`, `business_profit_eur`
+(`TP × 13,000 − FP × 2,000`), `threshold`, `tp`/`fp`/`fn`, `feature_importance.png` (+ CSV),
+`features.json`, and the model with its input/output signature.
+
+The decision threshold is the one that maximises business profit on the validation rows. This
+makes the profit optimistic. Both candidates and the re-scored champion get the same treatment,
+so the comparison is fair, but the absolute profit should not be read as a forecast.
+
+### 3.4 Results
 
 | Model | Temporal Split Cutoff | Validation ROC-AUC | Validation F1 | Business Profit (EUR) | Promoted to `@champion`? |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | Logistic Regression (Baseline) | `2026-05-15` | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> |
 | LightGBM (Challenger) | `2026-05-15` | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> |
 
-- **Promotion Gate Logic:** <!-- TODO: Describe which metric decides promotion and how MlflowClient handles missing initial @champion -->
+<!-- TODO (team): fill in from the `make train` log or MLflow UI, and add the top features from
+feature_importance.png of the winning run. -->
+
+### 3.5 Registered model and promotion gate
+
+- **What is registered:** a pyfunc wrapper (`ChurnModel`) around the fitted pipeline and its
+  threshold. `predict(df)` returns `prediction` (0/1) and `prediction_proba`, so Milestone 3 needs
+  neither the threshold nor the model family. The `src/` code is shipped with the model
+  (`code_paths`), so it loads without this repository on the path.
+- **Challenger:** the candidate with the highest `business_profit_eur` (ROC-AUC breaks ties).
+- **Promotion Gate Logic:** `decide_promotion` in `src/common/model_eval.py`:
+  1. Absolute floors, even without a champion: `roc_auc >= 0.60` and `business_profit_eur >= 0`.
+     A missing metric fails the gate.
+  2. If `models:/corptech_employee_churn@champion` exists, the current champion is loaded and
+     **re-scored on the same validation rows** (its threshold re-chosen the same way), so a model
+     trained with another cutoff is still compared fairly. If it cannot be loaded, its logged
+     metrics are used.
+  3. The challenger is registered and gets `@champion` only if its profit is strictly higher.
+     A tie keeps the current champion.
+- **No champion yet:** `MlflowClient.get_model_version_by_alias` raises, which is treated as "no
+  champion"; the first model that passes the floors is registered as version 1 with `@champion`.
+- The decision and its reason are tagged on the run (`promotion_decision`, `promotion_reason`) and
+  on the registered version.
 
 ---
 
