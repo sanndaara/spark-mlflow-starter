@@ -94,7 +94,7 @@ def test_makefile_recipes_use_tab_indentation() -> None:
 @pytest.mark.parametrize(
     ("module_name", "kwargs"),
     [
-        ("src.01_build_features", {"input_path": Path("data/raw_T0_train.parquet")}),
+        # Milestone 1 (src.01_build_features) is implemented; covered by tests/test_features.py.
         (
             "src.02_train_model",
             {
