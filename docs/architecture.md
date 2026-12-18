@@ -180,17 +180,20 @@ Code: `src/common/training.py` (pipelines, evaluation, MLflow logging), `src/com
 2. Only rows with `history_days_30d == 30` are kept, so every 30-day feature covers a full window.
    This drops the first 29 days of the panel.
 3. Strict temporal split with cutoff `2026-05-15` and a **30-day embargo**:
-   validation = rows on/after the cutoff, training = rows before `cutoff − 30 days`.
-   A label on day *t* depends on departures up to *t + 30*, so training rows closer to the cutoff
-   would see the validation period. In production those labels would not exist yet either.
+   validation = rows from the cutoff to `2026-06-19` (`--val-end-date`), training = rows before
+   `cutoff − 30 days`. A label on day *t* depends on departures up to *t + 30*, so training rows
+   closer to the cutoff would see the validation period. In production those labels would not
+   exist yet either.
+4. The last 11 days of T0 (2026-06-20 .. 2026-06-30) are left out of validation. They have the
+   least time for a departure to be recorded, so their labels are the least complete.
 
-Because of steps 2 and 3, the training set is smaller than in `docs/SANITY_CHECKS.md`
-(158,434 rows for a plain `< 2026-05-15` split). The validation set is unchanged.
+Because of steps 2–4 the sets are smaller than in `docs/SANITY_CHECKS.md` (158,434 rows for a
+plain `< 2026-05-15` split).
 
 | Set | Rows | Positive rows | Churned employees | Date range |
 | :--- | ---: | ---: | ---: | :--- |
-| Train | <!-- TODO from `make train` log --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> |
-| Validation | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | `2026-05-15` – `2026-06-30` |
+| Train | 89,143 | 1,500 (1.68 %) | 62 | `2026-01-30` – `2026-04-14` |
+| Validation | 40,440 | 796 (1.97 %) | 50 | `2026-05-15` – `2026-06-19` |
 
 ### 3.2 Candidates
 
@@ -221,11 +224,35 @@ so the comparison is fair, but the absolute profit should not be read as a forec
 
 | Model | Temporal Split Cutoff | Validation ROC-AUC | Validation F1 | Business Profit (EUR) | Promoted to `@champion`? |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| Logistic Regression (Baseline) | `2026-05-15` | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> |
-| LightGBM (Challenger) | `2026-05-15` | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> | <!-- TODO --> |
+| Logistic Regression (Baseline) | `2026-05-15` | **0.856** | **0.267** | **1,596,000** | **Yes** (version 1) |
+| LightGBM (Challenger) | `2026-05-15` | 0.781 | 0.000 | 0 | No |
 
-<!-- TODO (team): fill in from the `make train` log or MLflow UI, and add the top features from
-feature_importance.png of the winning run. -->
+More detail (validation, threshold chosen on validation):
+
+| Model | PR-AUC | Precision | Recall | Threshold | Flagged rows | TP | FP | FN |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Logistic Regression | 0.164 | 0.292 | 0.246 | 0.920 | 1.66 % | 196 | 476 | 600 |
+| LightGBM | 0.060 | 0 | 0 | 1.000 (nobody) | 0 % | 0 | 0 | 796 |
+
+- **Why logistic regression wins.** Flagging pays off only above 13.3 % precision (EUR 2,000
+  cost / EUR 15,000 saved). LightGBM ranks leavers reasonably (ROC-AUC 0.78), but its highest
+  scores are not precise enough at any threshold, so its best choice is to flag nobody. With only
+  62 leavers in training, a flexible tree model has little to learn from; the linear model
+  generalises better.
+- **Top features of the champion** (|coefficient| on standardised inputs): `enps_vs_dept` 1.47,
+  `enps_score` 1.27, `months_since_promotion` 1.10, `compa_ratio` 0.85, `department=Consulting`
+  0.74, `tenure_years` 0.63, `work_mode=Remote` 0.63, `manager_support` 0.58. The
+  department-relative eNPS from Milestone 1 is the strongest single input.
+- **How optimistic is the profit?** With the threshold chosen on the first half of validation
+  (2026-05-15 .. 06-01, threshold 0.943) and measured on the second half (06-02 .. 06-19), the
+  champion earns EUR 810,000. The best possible threshold on that half gives EUR 1,426,000.
+  The ranking of the models does not change, but the EUR figure is not a forecast.
+- **Per employee:** profit is counted per employee-day, as in the assignment formula. Per
+  employee, 31 of 1,137 validation employees are flagged at least once and 13 of them leave
+  within 30 days; 50 employees leave in total.
+- **Gate check in MLflow:** the first `make train` registered version 1 as `@champion`. A second
+  run on the same data re-scored version 1, found a tie (EUR 1,596,000 vs 1,596,000) and kept the
+  champion (`promotion_decision = rejected` on the run).
 
 ### 3.5 Registered model and promotion gate
 

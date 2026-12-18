@@ -55,25 +55,39 @@ def business_profit_eur(y_true: np.ndarray, y_pred: np.ndarray) -> float:
     return tp * RETENTION_SAVINGS_EUR - fp * INTERVENTION_COST_EUR
 
 
+def _utc_day(value: str | pd.Timestamp) -> pd.Timestamp:
+    ts = pd.Timestamp(value)
+    return ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
+
+
 def temporal_split(
     df: pd.DataFrame,
     cutoff: str | pd.Timestamp,
     ts_col: str = "event_timestamp",
     embargo_days: int = 30,
+    val_end: str | pd.Timestamp | None = None,
 ) -> TemporalSplit:
     """Train on rows before `cutoff - embargo_days`, validate on rows at/after `cutoff`.
+
+    `val_end` (inclusive day) cuts the validation period short. The last days of a panel
+    have the least time for a departure to be recorded, so their labels are the least
+    reliable.
 
     The embargo equals the label horizon (30 days): a label at day t depends on terminations
     up to t+30, so training rows closer than that to the cutoff would peek into the
     validation period, and in production those labels would not be known yet anyway.
     """
-    cutoff_ts = pd.Timestamp(cutoff)
-    if cutoff_ts.tzinfo is None:
-        cutoff_ts = cutoff_ts.tz_localize("UTC")
+    cutoff_ts = _utc_day(cutoff)
     train_end = cutoff_ts - pd.Timedelta(days=embargo_days)
 
     train = df.loc[df[ts_col] < train_end].copy()
-    val = df.loc[df[ts_col] >= cutoff_ts].copy()
+    in_val = df[ts_col] >= cutoff_ts
+    if val_end is not None:
+        val_end_ts = _utc_day(val_end)
+        if val_end_ts < cutoff_ts:
+            raise ValueError(f"val_end {val_end_ts.date()} is before cutoff {cutoff_ts.date()}")
+        in_val &= df[ts_col] < val_end_ts + pd.Timedelta(days=1)
+    val = df.loc[in_val].copy()
     if train.empty or val.empty:
         raise ValueError(
             f"temporal split produced an empty side (train={len(train)}, val={len(val)}) "

@@ -63,6 +63,19 @@ def test_split_without_embargo_keeps_every_row_once() -> None:
     assert split.train["event_timestamp"].max() == pd.Timestamp("2026-05-14", tz="UTC")
 
 
+def test_split_val_end_is_inclusive_and_drops_later_rows() -> None:
+    df = _daily_frame("2026-04-01", 91)  # 2026-04-01 .. 2026-06-30
+    split = temporal_split(df, cutoff="2026-05-15", embargo_days=30, val_end="2026-06-19")
+    assert split.val["event_timestamp"].min() == pd.Timestamp("2026-05-15", tz="UTC")
+    assert split.val["event_timestamp"].max() == pd.Timestamp("2026-06-19", tz="UTC")
+
+
+def test_split_rejects_val_end_before_cutoff() -> None:
+    df = _daily_frame("2026-04-01", 91)
+    with pytest.raises(ValueError, match="val_end"):
+        temporal_split(df, cutoff="2026-05-15", embargo_days=30, val_end="2026-05-01")
+
+
 def test_split_does_not_mutate_input() -> None:
     df = _daily_frame("2026-05-01", 30)
     snapshot = df.copy()

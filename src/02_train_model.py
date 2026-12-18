@@ -4,7 +4,7 @@ Pipeline:
 1. Load the labelled entity spine `(emp_id, event_timestamp, churned_within_30d)` from T0.
 2. Pull point-in-time-correct features from Feast (`get_historical_features`, in chunks).
 3. Keep rows with a complete 30-day history and split strictly by time:
-   train = before `cutoff - embargo`, validation = on/after `cutoff` (`src.common.model_eval`).
+   train = before `cutoff - embargo`, validation = `cutoff` .. `val_end` (`src.common.model_eval`).
 4. Train every candidate in `src.common.training.CANDIDATES` (Logistic Regression baseline,
    LightGBM challenger), each in its own MLflow run with params, metrics, a feature
    importance PNG and a pyfunc model with signature.
@@ -42,6 +42,8 @@ logger = logging.getLogger("train_model")
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FEATURE_VIEW_NAME = "employee_churn_features"
 DEFAULT_EMBARGO_DAYS = 30
+# Labels of the last days before the end of T0 (2026-06-30) are the least complete.
+DEFAULT_VAL_END_DATE = "2026-06-19"
 # Pinned to the versions in the image so MLflow does not spend time inferring them.
 MODEL_REQUIREMENTS = [
     f"{pkg}=={version(pkg)}"
@@ -136,20 +138,26 @@ def train_and_register(
     champion_alias: str,
     cutoff_date: str,
     embargo_days: int = DEFAULT_EMBARGO_DAYS,
+    val_end_date: str | None = DEFAULT_VAL_END_DATE,
     code_paths: list[str] | None = None,
 ) -> tuple[list[CandidateResult], CandidateResult, bool]:
     """Everything after feature retrieval. Separate from `run` so tests can skip Feast."""
     import mlflow
 
-    split = temporal_split(frame, cutoff_date, embargo_days=embargo_days)
-    split_params = {"cutoff_date": cutoff_date, "embargo_days": embargo_days}
+    split = temporal_split(frame, cutoff_date, embargo_days=embargo_days, val_end=val_end_date)
+    split_params = {
+        "cutoff_date": cutoff_date,
+        "embargo_days": embargo_days,
+        "val_end_date": val_end_date or "end of data",
+    }
     logger.info(
-        "Split: train %s rows (< %s minus %sd), validation %s rows (>= %s)",
+        "Split: train %s rows (< %s minus %sd), validation %s rows (%s .. %s)",
         f"{len(split.train):,}",
         cutoff_date,
         embargo_days,
         f"{len(split.val):,}",
         cutoff_date,
+        val_end_date or "end of data",
     )
 
     mlflow.set_experiment(experiment_name)
@@ -190,6 +198,7 @@ def run(
     champion_alias: str,
     cutoff_date: str,
     embargo_days: int = DEFAULT_EMBARGO_DAYS,
+    val_end_date: str | None = DEFAULT_VAL_END_DATE,
 ) -> None:
     """Train model using Feast historical features and promote @champion in MLflow."""
     import mlflow
@@ -203,6 +212,7 @@ def run(
         champion_alias=champion_alias,
         cutoff_date=cutoff_date,
         embargo_days=embargo_days,
+        val_end_date=val_end_date,
         # Ship the wrapper code with the model so it loads outside this repo, too.
         code_paths=[str(PROJECT_ROOT / "src")],
     )
@@ -251,6 +261,11 @@ def parse_args() -> argparse.Namespace:
         default=DEFAULT_EMBARGO_DAYS,
         help="Days before the cutoff left out of training, = label horizon (default: 30).",
     )
+    parser.add_argument(
+        "--val-end-date",
+        default=DEFAULT_VAL_END_DATE,
+        help=f"Last validation day, inclusive (default: {DEFAULT_VAL_END_DATE}).",
+    )
     return parser.parse_args()
 
 
@@ -267,4 +282,5 @@ if __name__ == "__main__":
         champion_alias=args.champion_alias,
         cutoff_date=args.cutoff_date,
         embargo_days=args.embargo_days,
+        val_end_date=args.val_end_date,
     )

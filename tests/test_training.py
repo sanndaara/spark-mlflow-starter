@@ -139,6 +139,8 @@ def test_train_and_register_promotes_first_model_and_keeps_it_on_a_tie(
     frame = keep_full_history(_frame(n_emp=40, days=150))
     previous_uri = mlflow.get_tracking_uri()
     mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'mlflow.db'}")
+    # Keep run artifacts in tmp_path too; the default is ./mlruns in the working directory.
+    mlflow.create_experiment("test-train", artifact_location=(tmp_path / "artifacts").as_uri())
     kwargs = {
         "experiment_name": "test-train",
         "model_name": "test_churn",
